@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AmaCompta — Nettoyeur CSV Local</title>
+  </head>
+  <body class="bg-slate-50 text-slate-900 antialiased min-h-screen">
+    <div id="app" class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+      <!-- En-tête -->
+      <header class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-6 border-b border-slate-200">
+        <div class="flex items-center gap-3">
+          <img src="./icons/icon48.png" alt="Logo AmaCompta" class="w-10 h-10 rounded-lg shadow-xs" />
+          <div>
+            <div class="flex items-center gap-2">
+              <h1 class="text-xl font-bold tracking-tight text-slate-900">AmaCompta</h1>
+              <span class="inline-flex items-center rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700 ring-1 ring-inset ring-emerald-600/20">
+                100 % local
+              </span>
+            </div>
+            <p class="text-sm text-slate-500">
+              Nettoyeur CSV e-commerce prêt pour Excel &amp; Google Sheets — aucune donnée ne quitte votre navigateur.
+            </p>
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <button
+            id="btn-load-sample"
+            type="button"
+            class="px-3 py-2 text-sm font-medium rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            Charger un CSV d'exemple
+          </button>
+          <button
+            id="btn-reset"
+            type="button"
+            class="hidden px-3 py-2 text-sm font-medium rounded-lg border border-slate-300 bg-white text-slate-600 hover:bg-slate-50 cursor-pointer"
+          >
+            Nouveau fichier
+          </button>
+        </div>
+      </header>
+
+      <!-- Zone d'import Glisser-Déposer -->
+      <section id="drop-section" class="mt-6">
+        <label
+          id="dropzone"
+          for="csv-file-input"
+          class="flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-slate-300 bg-white px-6 py-12 text-center transition hover:border-blue-500 hover:bg-blue-50/30 cursor-pointer"
+        >
+          <div class="w-12 h-12 rounded-full bg-blue-50 text-blue-600 flex items-center justify-center text-2xl font-bold mb-3">
+            ↑
+          </div>
+          <p class="text-base font-semibold text-slate-800">
+            Glissez-déposez votre fichier CSV ici
+          </p>
+          <p class="mt-1 text-sm text-slate-500">
+            ou cliquez pour sélectionner un export d'historique de commandes (.csv)
+          </p>
+          <p class="mt-3 text-xs text-slate-400">
+            Dates ISO → JJ/MM/AAAA · Montants FR/US · Annulations, retours &amp; paiements mixtes séparés automatiquement
+          </p>
+          <input id="csv-file-input" type="file" accept=".csv,text/csv" class="sr-only" />
+        </label>
+      </section>
+
+      <!-- Bandeau d'alertes éventuelles -->
+      <section id="warnings-box" class="hidden mt-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+        <p class="font-semibold mb-1">Points à vérifier :</p>
+        <ul id="warnings-list" class="list-disc pl-5 space-y-0.5"></ul>
+      </section>
+
+      <!-- Espace de travail principal (masqué tant qu'aucun CSV n'est chargé) -->
+      <main id="workspace" class="hidden mt-6 space-y-6">
+        <!-- Info fichier -->
+        <div class="flex flex-wrap items-center justify-between gap-2 text-sm text-slate-600 bg-white rounded-xl border border-slate-200 px-4 py-3">
+          <div>
+            Fichier actif : <strong id="file-name-label" class="text-slate-900"></strong>
+            <span id="file-meta-label" class="ml-2 text-slate-400"></span>
+          </div>
+          <div id="multi-currency-warning" class="hidden text-xs font-medium text-amber-700 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-1"></div>
+        </div>
+
+        <!-- Cartes de synthèse -->
+        <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          <div class="rounded-xl bg-white p-4 border border-slate-200 shadow-2xs">
+            <p class="text-xs font-medium uppercase tracking-wide text-slate-500">Net validé (hors annulées)</p>
+            <p id="kpi-net" class="mt-1 text-2xl font-bold text-slate-900">0,00 €</p>
+            <p id="kpi-valid-count" class="mt-1 text-xs text-slate-500">0 commande(s)</p>
+          </div>
+          <div class="rounded-xl bg-white p-4 border border-blue-200 shadow-2xs">
+            <p class="text-xs font-medium uppercase tracking-wide text-blue-700">Total Pro</p>
+            <p id="kpi-pro" class="mt-1 text-2xl font-bold text-blue-700">0,00 €</p>
+            <p class="mt-1 text-xs text-slate-500">Dépenses professionnelles</p>
+          </div>
+          <div class="rounded-xl bg-white p-4 border border-slate-200 shadow-2xs">
+            <p class="text-xs font-medium uppercase tracking-wide text-slate-500">Total Perso</p>
+            <p id="kpi-perso" class="mt-1 text-2xl font-bold text-slate-800">0,00 €</p>
+            <p class="mt-1 text-xs text-slate-500">Dépenses personnelles</p>
+          </div>
+          <div class="rounded-xl bg-white p-4 border border-emerald-200 shadow-2xs">
+            <p class="text-xs font-medium uppercase tracking-wide text-emerald-700">Retours / Remb.</p>
+            <p id="kpi-refund" class="mt-1 text-2xl font-bold text-emerald-700">0,00 €</p>
+            <p id="kpi-refund-count" class="mt-1 text-xs text-slate-500">0 retour(s)</p>
+          </div>
+          <div class="rounded-xl bg-white p-4 border border-slate-200 shadow-2xs">
+            <p class="text-xs font-medium uppercase tracking-wide text-slate-500">Annulées &amp; Mixtes</p>
+            <p id="kpi-cancelled-count" class="mt-1 text-lg font-bold text-rose-600">0 annulée(s)</p>
+            <p id="kpi-mixed-count" class="mt-1 text-xs text-amber-700 font-medium">0 paiement(s) mixte(s)</p>
+          </div>
+        </section>
+
+        <!-- Filtres & Export -->
+        <section class="rounded-xl bg-white border border-slate-200 p-4 space-y-4 shadow-2xs">
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-3">
+            <div>
+              <label for="filter-year" class="block text-xs font-medium text-slate-600 mb-1">Année</label>
+              <select id="filter-year" class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm"></select>
+            </div>
+            <div>
+              <label for="filter-month" class="block text-xs font-medium text-slate-600 mb-1">Mois</label>
+              <select id="filter-month" class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm">
+                <option value="all">Tous</option>
+                <option value="01">01 — Janvier</option>
+                <option value="02">02 — Février</option>
+                <option value="03">03 — Mars</option>
+                <option value="04">04 — Avril</option>
+                <option value="05">05 — Mai</option>
+                <option value="06">06 — Juin</option>
+                <option value="07">07 — Juillet</option>
+                <option value="08">08 — Août</option>
+                <option value="09">09 — Septembre</option>
+                <option value="10">10 — Octobre</option>
+                <option value="11">11 — Novembre</option>
+                <option value="12">12 — Décembre</option>
+              </select>
+            </div>
+            <div>
+              <label for="filter-date-from" class="block text-xs font-medium text-slate-600 mb-1">Du</label>
+              <input id="filter-date-from" type="date" class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm" />
+            </div>
+            <div>
+              <label for="filter-date-to" class="block text-xs font-medium text-slate-600 mb-1">Au</label>
+              <input id="filter-date-to" type="date" class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm" />
+            </div>
+            <div>
+              <label for="filter-status" class="block text-xs font-medium text-slate-600 mb-1">Statut</label>
+              <select id="filter-status" class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm">
+                <option value="all">Tous</option>
+                <option value="validee">Validées</option>
+                <option value="annulee">Annulées</option>
+                <option value="retour">Retours / Remboursements</option>
+                <option value="mixte">Paiements mixtes</option>
+              </select>
+            </div>
+            <div>
+              <label for="filter-category" class="block text-xs font-medium text-slate-600 mb-1">Catégorie</label>
+              <select id="filter-category" class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm">
+                <option value="all">Toutes</option>
+                <option value="pro">Pro</option>
+                <option value="perso">Perso</option>
+              </select>
+            </div>
+            <div>
+              <label for="filter-search" class="block text-xs font-medium text-slate-600 mb-1">Recherche</label>
+              <input
+                id="filter-search"
+                type="text"
+                placeholder="Article, n° cmd..."
+                class="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-sm"
+              />
+            </div>
+          </div>
+
+          <!-- Actions lot + Export -->
+          <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-3 pt-3 border-t border-slate-100">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-xs font-medium text-slate-500">Sur les lignes filtrées :</span>
+              <button
+                id="btn-mark-pro"
+                type="button"
+                class="px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 cursor-pointer"
+              >
+                Tout marquer Pro
+              </button>
+              <button
+                id="btn-mark-perso"
+                type="button"
+                class="px-2.5 py-1.5 text-xs font-semibold rounded-lg bg-slate-100 text-slate-700 hover:bg-slate-200 cursor-pointer"
+              >
+                Tout marquer Perso
+              </button>
+              <button
+                id="btn-clear-filters"
+                type="button"
+                class="px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 cursor-pointer"
+              >
+                Réinitialiser filtres
+              </button>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2">
+              <select id="export-view" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700">
+                <option value="synthetique">Vue synthétique</option>
+                <option value="detaillee">Vue détaillée</option>
+              </select>
+              <select id="export-preset" class="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700">
+                <option value="fr-excel">Excel FR ( ; et virgule )</option>
+                <option value="us-sheets">Google Sheets / US ( , et point )</option>
+              </select>
+              <button
+                id="btn-export"
+                type="button"
+                class="px-4 py-2 text-sm font-semibold rounded-lg bg-blue-600 text-white hover:bg-blue-700 shadow-xs cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                Exporter le CSV propre
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tableau local -->
+        <section class="rounded-xl bg-white border border-slate-200 overflow-hidden shadow-2xs">
+          <div class="overflow-x-auto">
+            <table class="min-w-full divide-y divide-slate-200 text-sm">
+              <thead class="bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-500">
+                <tr>
+                  <th class="px-4 py-3 text-left">Date</th>
+                  <th class="px-4 py-3 text-left">Commande</th>
+                  <th class="px-4 py-3 text-left">Article</th>
+                  <th class="px-4 py-3 text-right">Montant</th>
+                  <th class="px-4 py-3 text-left">Statut</th>
+                  <th class="px-4 py-3 text-left">Paiement</th>
+                  <th class="px-4 py-3 text-center">Pro / Perso</th>
+                </tr>
+              </thead>
+              <tbody id="orders-tbody" class="divide-y divide-slate-100 bg-white"></tbody>
+            </table>
+          </div>
+          <div id="pagination-bar" class="flex items-center justify-between px-4 py-3 border-t border-slate-100 text-xs text-slate-600">
+            <span id="rows-count-label">0 ligne affichée</span>
+            <div class="flex items-center gap-2">
+              <button id="btn-prev-page" type="button" class="px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-40 cursor-pointer">
+                Précédent
+              </button>
+              <span id="page-indicator">Page 1 / 1</span>
+              <button id="btn-next-page" type="button" class="px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-40 cursor-pointer">
+                Suivant
+              </button>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+    <script type="module" src="/src/ui/cleaner/main.ts"></script>
+  </body>
+</html>
