@@ -3,19 +3,26 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>AmaCompta — Nettoyeur CSV Local</title>
+    <link rel="icon" type="image/png" href="./icons/icon48.png" />
+    <title>FactuLocale — Nettoyeur CSV Local</title>
   </head>
-  <body class="bg-slate-50 text-slate-900 antialiased min-h-screen">
-    <div id="app" class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+  <body class="bg-slate-50 text-slate-900 antialiased min-h-screen flex flex-col">
+    <div id="app" class="max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 flex-1">
       <!-- En-tête -->
       <header class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-6 border-b border-slate-200">
         <div class="flex items-center gap-3">
-          <img src="./icons/icon48.png" alt="Logo AmaCompta" class="w-10 h-10 rounded-lg shadow-xs" />
+          <img src="./icons/icon48.png" alt="Logo FactuLocale" class="w-10 h-10 rounded-lg shadow-xs" />
           <div>
-            <div class="flex items-center gap-2">
-              <h1 class="text-xl font-bold tracking-tight text-slate-900">AmaCompta</h1>
+            <div class="flex flex-wrap items-center gap-2">
+              <h1 class="text-xl font-bold tracking-tight text-slate-900">FactuLocale</h1>
               <span class="inline-flex items-center rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700 ring-1 ring-inset ring-emerald-600/20">
                 100 % local
+              </span>
+              <span
+                id="license-badge"
+                class="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700"
+              >
+                Version gratuite
               </span>
             </div>
             <p class="text-sm text-slate-500">
@@ -24,6 +31,20 @@
           </div>
         </div>
         <div class="flex flex-wrap items-center gap-2">
+          <button
+            id="btn-toggle-guide"
+            type="button"
+            class="px-3 py-2 text-sm font-medium rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            Guide 3 étapes
+          </button>
+          <button
+            id="btn-toggle-license"
+            type="button"
+            class="px-3 py-2 text-sm font-medium rounded-lg border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 cursor-pointer"
+          >
+            Licence &amp; Tarifs
+          </button>
           <button
             id="btn-load-sample"
             type="button"
@@ -40,6 +61,106 @@
           </button>
         </div>
       </header>
+
+      <!-- Guide intégré en 3 étapes -->
+      <section id="guide-panel" class="hidden mt-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-2xs">
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="text-sm font-bold text-slate-900">Guide rapide en 3 étapes</h2>
+          <button id="btn-close-guide" type="button" class="text-xs text-slate-500 hover:text-slate-800 cursor-pointer">
+            Fermer ✕
+          </button>
+        </div>
+        <ol class="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs text-slate-600">
+          <li class="rounded-xl bg-slate-50 p-3.5 border border-slate-100">
+            <p class="font-bold text-slate-900 mb-1">1. Exportez votre historique CSV officiel</p>
+            <p>
+              Demandez votre archive de commandes depuis l’espace confidentialité de votre compte marchand (ex. fichier <code class="font-mono text-slate-800">Retail.OrderHistory.csv</code>). Aucun mot de passe n’est jamais demandé ici.
+            </p>
+          </li>
+          <li class="rounded-xl bg-slate-50 p-3.5 border border-slate-100">
+            <p class="font-bold text-slate-900 mb-1">2. Nettoyez &amp; classez en Pro / Perso</p>
+            <p>
+              Glissez-déposez le fichier ci-dessous : dates converties en <code class="font-mono text-slate-800">JJ/MM/AAAA</code>, montants normalisés, annulations et retours isolés. Vos choix Pro/Perso restent mémorisés localement.
+            </p>
+          </li>
+          <li class="rounded-xl bg-slate-50 p-3.5 border border-slate-100">
+            <p class="font-bold text-slate-900 mb-1">3. Exportez Excel + collectez vos PDF</p>
+            <p>
+              Exportez en CSV prêt pour Excel/Sheets, puis ouvrez le panneau latéral FactuLocale depuis votre page « Vos commandes » pour renommer et classer vos factures PDF localement.
+            </p>
+          </li>
+        </ol>
+      </section>
+
+      <!-- Panneau Licence & Monétisation transparente -->
+      <section id="license-panel" class="hidden mt-5 rounded-2xl border border-blue-200 bg-white p-5 shadow-2xs space-y-4">
+        <div class="flex items-center justify-between">
+          <div>
+            <h2 class="text-sm font-bold text-slate-900">Licence locale — Zéro abonnement automatique</h2>
+            <p id="license-status-text" class="text-xs text-slate-600 mt-0.5"></p>
+          </div>
+          <button id="btn-close-license" type="button" class="text-xs text-slate-500 hover:text-slate-800 cursor-pointer">
+            Fermer ✕
+          </button>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+          <div class="rounded-xl border border-slate-200 p-3.5 bg-slate-50">
+            <p class="font-bold text-slate-900">Gratuit — 0 €</p>
+            <ul class="mt-1.5 space-y-1 text-slate-600 list-disc pl-4">
+              <li>Aperçu complet du tableau CSV</li>
+              <li>Export CSV sur les 30 derniers jours (50 lignes max)</li>
+              <li>Test jusqu’à 5 factures PDF</li>
+            </ul>
+          </div>
+          <div class="rounded-xl border border-blue-200 p-3.5 bg-blue-50/40">
+            <p class="font-bold text-blue-900">Pass Annuel — 12 € TTC (sans renouvellement auto)</p>
+            <ul class="mt-1.5 space-y-1 text-slate-700 list-disc pl-4">
+              <li>Export CSV annuel illimité</li>
+              <li>Collecte PDF illimitée + <code class="font-mono">index_factures.csv</code></li>
+              <li>Valable 12 mois, aucun prélèvement caché</li>
+            </ul>
+          </div>
+          <div class="rounded-xl border border-emerald-200 p-3.5 bg-emerald-50/40">
+            <p class="font-bold text-emerald-900">Licence à Vie V1 — 19 € TTC (paiement unique)</p>
+            <ul class="mt-1.5 space-y-1 text-slate-700 list-disc pl-4">
+              <li>Toutes les fonctions V1 débloquées sans abonnement</li>
+              <li>Clé vérifiée 100 % hors-ligne (Ed25519)</li>
+              <li>Aucune donnée comptable transmise à l’éditeur</li>
+            </ul>
+          </div>
+        </div>
+
+        <div id="license-links-row" class="flex flex-wrap items-center gap-2 text-xs"></div>
+
+        <p class="text-[11px] text-slate-500 leading-relaxed">
+          <strong>Confidentialité &amp; sauvegarde :</strong> l’extension fonctionne 100 % hors-ligne. Lors d’un achat de licence via notre prestataire de paiement externe, seuls votre e-mail et vos informations de facturation sont traités pour émettre votre facture TTC et vous envoyer votre clé. Conservez l’e-mail de reçu contenant votre clé en cas de réinstallation du navigateur.
+        </p>
+
+        <div class="flex flex-col sm:flex-row gap-2">
+          <input
+            id="license-key-input"
+            type="text"
+            placeholder="Collez votre clé de licence (FLOC-...)"
+            class="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-xs font-mono"
+          />
+          <button
+            id="btn-activate-license"
+            type="button"
+            class="px-4 py-2 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 cursor-pointer"
+          >
+            Activer la clé
+          </button>
+          <button
+            id="btn-clear-license"
+            type="button"
+            class="hidden px-3 py-2 rounded-lg border border-slate-300 text-slate-600 text-xs font-medium hover:bg-slate-50 cursor-pointer"
+          >
+            Retirer la clé
+          </button>
+        </div>
+        <p id="license-feedback" class="hidden text-xs font-medium"></p>
+      </section>
 
       <!-- Zone d'import Glisser-Déposer -->
       <section id="drop-section" class="mt-6">
@@ -60,7 +181,7 @@
           <p class="mt-3 text-xs text-slate-400">
             Dates ISO → JJ/MM/AAAA · Montants FR/US · Annulations, retours &amp; paiements mixtes séparés automatiquement
           </p>
-          <input id="csv-file-input" type="file" accept=".csv,text/csv" class="sr-only" />
+          <input id="csv-file-input" type="file" accept=".csv,.tsv,.txt,text/csv" class="sr-only" />
         </label>
       </section>
 
@@ -70,9 +191,8 @@
         <ul id="warnings-list" class="list-disc pl-5 space-y-0.5"></ul>
       </section>
 
-      <!-- Espace de travail principal (masqué tant qu'aucun CSV n'est chargé) -->
+      <!-- Espace de travail principal -->
       <main id="workspace" class="hidden mt-6 space-y-6">
-        <!-- Info fichier -->
         <div class="flex flex-wrap items-center justify-between gap-2 text-sm text-slate-600 bg-white rounded-xl border border-slate-200 px-4 py-3">
           <div>
             Fichier actif : <strong id="file-name-label" class="text-slate-900"></strong>
@@ -172,7 +292,16 @@
             </div>
           </div>
 
+          <!-- Bandeau quota gratuit CSV -->
+          <div id="csv-quota-notice" class="hidden rounded-lg border border-blue-200 bg-blue-50/70 px-3 py-2 text-xs text-blue-900 flex flex-wrap items-center justify-between gap-2">
+            <span id="csv-quota-text"></span>
+            <button id="btn-open-license-from-quota" type="button" class="font-semibold underline text-blue-700 cursor-pointer">
+              Débloquer l’export annuel illimité
+            </button>
+          </div>
+
           <!-- Actions lot + Export -->
+          <div id="export-feedback" class="hidden rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800"></div>
           <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-3 pt-3 border-t border-slate-100">
             <div class="flex flex-wrap items-center gap-2">
               <span class="text-xs font-medium text-slate-500">Sur les lignes filtrées :</span>
@@ -252,6 +381,13 @@
         </section>
       </main>
     </div>
+
+    <footer class="border-t border-slate-200 bg-white/80 mt-8">
+      <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 text-[11px] text-slate-500 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
+        <span>Extension 100 % locale : vos CSV, classements Pro/Perso et factures PDF restent sur votre ordinateur (zéro mot de passe, zéro tracking).</span>
+        <span>Outil indépendant, non affilié ni approuvé par Amazon ou tout site marchand · Aide à la préparation comptable (ne remplace pas un expert-comptable).</span>
+      </div>
+    </footer>
     <script type="module" src="/src/ui/cleaner/main.ts"></script>
   </body>
 </html>

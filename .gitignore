@@ -3,7 +3,14 @@ node_modules/
 extension/node_modules/
 dist/
 extension/dist/
+release/
 coverage/
+
+# Local signing keys & secrets
+.secrets/
+extension/.secrets/
+*.pem
+*.key
 
 # Logs & caches
 *.log
@@ -11,7 +18,7 @@ npm-debug.log*
 .vite/
 *.tsbuildinfo
 
-# Environment & local secrets
+# Environment files
 .env
 .env.*
 !.env.example

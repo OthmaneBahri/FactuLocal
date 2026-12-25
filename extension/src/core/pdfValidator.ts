@@ -44,6 +44,9 @@ export function isAllowedInvoiceUrl(
   try {
     const parsed = new URL(rawUrl);
     if (parsed.protocol !== 'https:') return false;
+    if (parsed.port !== '' || parsed.username !== '' || parsed.password !== '') {
+      return false;
+    }
     const host = parsed.hostname.toLowerCase();
     return allowedHosts.some((allowed) => host === allowed.toLowerCase());
   } catch {
@@ -64,8 +67,9 @@ export function hasPdfMagicBytes(bytes: Uint8Array): boolean {
 }
 
 export function htmlContainsSecurityGate(bytes: Uint8Array): boolean {
+  // 64 Ko pour couvrir le <head> volumineux des pages Amazon avant le formulaire
   const sample = new TextDecoder('utf-8', { fatal: false }).decode(
-    bytes.subarray(0, 8192)
+    bytes.subarray(0, 65536)
   );
   return HTML_SECURITY_MARKERS.some((re) => re.test(sample));
 }
@@ -86,7 +90,7 @@ export function extractPdfUrlsFromInvoiceHtml(
 
   while ((match = hrefRe.exec(htmlText)) !== null) {
     const rawHref = (match[1] ?? match[2] ?? '')
-      .replace(/&amp;/gi, '&')
+      .replace(/&amp;|&#38;|&#x26;/gi, '&')
       .trim();
     if (!rawHref || rawHref.startsWith('#') || /^javascript:/i.test(rawHref)) continue;
     if (/print\.html/i.test(rawHref)) continue;

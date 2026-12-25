@@ -12,6 +12,7 @@ import {
 
 interface OpenCleanerMessage {
   type: 'OPEN_CLEANER_TAB';
+  hash?: string;
 }
 
 interface DownloadBlobFileMessage {
@@ -59,7 +60,8 @@ chrome.runtime.onMessage.addListener(
     }
 
     if (message?.type === 'OPEN_CLEANER_TAB') {
-      const cleanerUrl = chrome.runtime.getURL('cleaner.html');
+      const safeHash = message.hash === '#license' ? '#license' : '';
+      const cleanerUrl = `${chrome.runtime.getURL('cleaner.html')}${safeHash}`;
       void chrome.tabs.create({ url: cleanerUrl });
       sendResponse({ ok: true });
       return false;

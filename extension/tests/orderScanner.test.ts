@@ -170,6 +170,40 @@ describe('orderScanner (DOM jsdom)', () => {
     });
   });
 
+  it('gère les popovers AUI data-a-popover, les commandes digitales D01 et ne fusionne pas année et montant', () => {
+    const doc = makeDoc(`
+      <html><body>
+        <div class="order-card">
+          <div class="order-header">
+            <div><span>Commande effectuée le</span><span>Total</span><span>Livraison à</span></div>
+            <div><span>18 novembre 2026</span> <span>42,90 €</span></div>
+            <div>N° de commande <span>D01-9147513-6130758</span></div>
+            <span data-action="a-popover" data-a-popover='{"url":"/gp/shared-cs/ajax/invoice/invoice.html?orderId=D01-9147513-6130758"}'>
+              <a href="javascript:void(0)">Facture</a>
+            </span>
+            <a href="/gp/help/customer/display.html?topic=invoice">Aide facture ignorée</a>
+          </div>
+        </div>
+      </body></html>
+    `);
+
+    const res = scanOrdersFromDocument(
+      doc,
+      'https://www.amazon.fr/your-orders/orders'
+    );
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.orders).toHaveLength(1);
+    expect(res.orders[0]).toMatchObject({
+      orderId: 'D01-9147513-6130758',
+      dateIso: '2026-11-18',
+      amount: 42.9,
+      currency: 'EUR',
+      invoiceUrl:
+        'https://www.amazon.fr/gp/shared-cs/ajax/invoice/invoice.html?orderId=D01-9147513-6130758',
+    });
+  });
+
   it('refuse un domaine non autorisé', () => {
     const doc = makeDoc('<html><body></body></html>');
     const res = scanOrdersFromDocument(doc, 'https://example.com/orders');

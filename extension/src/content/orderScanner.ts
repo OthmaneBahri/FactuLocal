@@ -110,10 +110,18 @@ function detectSecurityGate(
   return null;
 }
 
-const CURRENCY_AMOUNT_RE =
-  /(?:(?:US|CA|AU|NZ)\$|EUR|USD|GBP|CHF|CAD|[€$£])\s*[-−(]?\d[\d\s\u00A0\u202F.,']*\)?-?|[-−(]?\d[\d\s\u00A0\u202F.,']*\)?-?\s*(?:EUR|USD|GBP|CHF|CAD|[€$£])/i;
+// Groupes de milliers stricts (3 chiffres) pour éviter de fusionner une année "2026" avec "42,90 €"
+const STRICT_NUMBER_RE =
+  '[-−(]?(?:\\d{1,3}(?:[\\s\\u00A0\\u202F.,\']\\d{3})+(?:[.,]\\d{1,2})?|\\d+(?:[.,]\\d{1,2})?)\\)?-?';
+const CURRENCY_AMOUNT_RE = new RegExp(
+  `(?:(?:US|CA|AU|NZ)\\$|\\b(?:EUR|USD|GBP|CHF|CAD)\\b|[€$£])\\s*${STRICT_NUMBER_RE}|${STRICT_NUMBER_RE}\\s*(?:\\b(?:EUR|USD|GBP|CHF|CAD)\\b|[€$£])`,
+  'i'
+);
 
-function extractAmountFromLabel(raw: string): { amount: number | null; matchedRaw: string } {
+function extractAmountFromLabel(
+  raw: string,
+  allowPlainNumber = false
+): { amount: number | null; matchedRaw: string } {
   const direct = parseAmount(raw);
   if (direct !== null) return { amount: direct, matchedRaw: raw };
 
@@ -123,10 +131,13 @@ function extractAmountFromLabel(raw: string): { amount: number | null; matchedRa
     if (parsed !== null) return { amount: parsed, matchedRaw: currencyMatch[0] };
   }
 
-  const genericMatch = raw.match(/[-−(]?\d[\d\s\u00A0\u202F.,']*\d?\)?-?/);
-  if (genericMatch) {
-    const parsed = parseAmount(genericMatch[0]);
-    if (parsed !== null) return { amount: parsed, matchedRaw: genericMatch[0] };
+  // N'autoriser un nombre sans devise que sur un champ déjà isolé (ex. "Total 89.50")
+  if (allowPlainNumber) {
+    const plainMatch = raw.match(new RegExp(`^\\s*(?:total\\s*:?\\s*)?(${STRICT_NUMBER_RE})\\s*$`, 'i'));
+    if (plainMatch) {
+      const parsed = parseAmount(plainMatch[1]);
+      if (parsed !== null) return { amount: parsed, matchedRaw: plainMatch[1] };
+    }
   }
 
   return { amount: null, matchedRaw: '' };
@@ -191,10 +202,10 @@ function extractOrderTotalFromCard(
   header: Element,
   config: DomainSelectorConfig
 ): { amount: number; currency: string } {
-  // 1. Sélecteurs explicites
+  // 1. Sélecteurs explicites (peuvent contenir "Total 89.50" sans symbole devise)
   const rawFromSelector = queryFirstText(card, config.orderTotalSelectors);
   if (rawFromSelector) {
-    const res = extractAmountFromLabel(rawFromSelector);
+    const res = extractAmountFromLabel(rawFromSelector, true);
     if (res.amount !== null) {
       return {
         amount: res.amount,
@@ -203,25 +214,28 @@ function extractOrderTotalFromCard(
     }
   }
 
-  // 2. Repli sur l'en-tête de la commande uniquement (jamais les prix unitaires des articles en dessous)
-  const headerText = (header.textContent?.replace(/\s+/g, ' ').trim() ?? '').replace(
-    config.orderIdRegex,
-    ' '
-  );
+  // 2a. Nœuds feuilles courts de l'en-tête contenant explicitement une devise (évite de fusionner date + montant)
+  const leafCandidates = Array.from(header.querySelectorAll('span, div, li, p, bdi'))
+    .filter((el) => el.children.length === 0)
+    .map((el) => el.textContent?.replace(/\s+/g, ' ').trim() ?? '')
+    .filter((t) => t.length >= 2 && t.length <= 35);
 
-  // 2a. Juste après le libellé "TOTAL"
-  const afterTotal = headerText.match(/\btotal\s*:?\s*([^\n]{1,30})/i);
-  if (afterTotal) {
-    const res = extractAmountFromLabel(afterTotal[1]);
+  for (const candidate of leafCandidates) {
+    if (config.orderIdRegex.test(candidate)) continue;
+    const res = extractAmountFromLabel(candidate, false);
     if (res.amount !== null) {
       return {
         amount: res.amount,
-        currency: detectCurrency('', res.matchedRaw || afterTotal[1], config.defaultCurrency),
+        currency: detectCurrency('', res.matchedRaw || candidate, config.defaultCurrency),
       };
     }
   }
 
-  // 2b. Premier montant explicite avec symbole/code devise dans l'en-tête (€, $, £, EUR, USD...)
+  // 2b. Repli texte global de l'en-tête uniquement sur un motif avec devise explicite
+  const headerText = (header.textContent?.replace(/\s+/g, ' ').trim() ?? '').replace(
+    config.orderIdRegex,
+    ' '
+  );
   const currencyMatch = headerText.match(CURRENCY_AMOUNT_RE);
   if (currencyMatch) {
     const parsed = parseAmount(currencyMatch[0]);
@@ -236,6 +250,25 @@ function extractOrderTotalFromCard(
   return { amount: 0, currency: config.defaultCurrency };
 }
 
+function addResolvedInvoiceUrl(
+  rawHref: string,
+  pageUrl: string,
+  urls: Set<string>
+): void {
+  const href = rawHref.trim();
+  if (!href || href.startsWith('#') || /^javascript:/i.test(href)) return;
+  if (/print\.html|\/gp\/help\//i.test(href)) return;
+
+  try {
+    const resolved = new URL(href, pageUrl).toString();
+    if (isAllowedInvoiceUrl(resolved, SUPPORTED_HOSTS)) {
+      urls.add(resolved);
+    }
+  } catch {
+    // Ignorer une URL malformée
+  }
+}
+
 function extractInvoiceUrls(
   card: Element,
   pageUrl: string,
@@ -246,18 +279,23 @@ function extractInvoiceUrls(
   for (const selector of config.invoiceLinkSelectors) {
     const links = Array.from(card.querySelectorAll<HTMLAnchorElement>(selector));
     for (const link of links) {
-      const href = link.getAttribute('href')?.trim();
-      if (!href || href.startsWith('#') || /^javascript:/i.test(href)) continue;
-      if (/print\.html/i.test(href)) continue;
+      const href = link.getAttribute('href');
+      if (href) addResolvedInvoiceUrl(href, pageUrl, urls);
+    }
+  }
 
-      try {
-        const resolved = new URL(href, pageUrl).toString();
-        if (isAllowedInvoiceUrl(resolved, SUPPORTED_HOSTS)) {
-          urls.add(resolved);
-        }
-      } catch {
-        // Ignorer une URL malformée dans le DOM
+  // Support des boutons AUI Amazon (`data-a-popover='{"url":"/gp/shared-cs/ajax/invoice/..."}'`)
+  const popovers = Array.from(card.querySelectorAll<HTMLElement>('[data-a-popover]'));
+  for (const el of popovers) {
+    const rawAttr = el.getAttribute('data-a-popover');
+    if (!rawAttr || !/invoice|facture|pop|documents\/download/i.test(rawAttr)) continue;
+    try {
+      const parsed = JSON.parse(rawAttr) as { url?: unknown };
+      if (typeof parsed?.url === 'string') {
+        addResolvedInvoiceUrl(parsed.url, pageUrl, urls);
       }
+    } catch {
+      // JSON popover malformé ignoré
     }
   }
 
@@ -351,7 +389,8 @@ if (
   typeof chrome.runtime !== 'undefined' &&
   typeof chrome.runtime.onMessage !== 'undefined'
 ) {
-  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (sender.id !== chrome.runtime.id) return false;
     if (message && message.type === 'SCAN_ORDERS_PAGE') {
       const result = scanOrdersFromDocument(document, window.location.href);
       sendResponse(result);

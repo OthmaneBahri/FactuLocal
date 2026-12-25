@@ -1,6 +1,12 @@
 import './styles.css';
 import { cleanOrdersCsv, computeSummary, filterOrders } from '../../core/csvCleaner';
 import { exportOrdersToCsv } from '../../core/csvExporter';
+import {
+  createFreeLicenseState,
+  evaluateCsvExportQuota,
+  type LicenseState,
+} from '../../core/licenseManager';
+import { isSafeExternalHttpsUrl, PRODUCT_CONFIG } from '../../core/productConfig';
 import type {
   CsvFormatPreset,
   ExportViewMode,
@@ -8,25 +14,41 @@ import type {
   OrderCategory,
   OrderFilters,
 } from '../../core/types';
+import {
+  activateLicenseKey,
+  clearStoredLicenseKey,
+  loadCurrentLicenseState,
+  setDevTestLicenseTier,
+  subscribeLicenseChanges,
+} from '../shared/licenseStorage';
 import { loadSavedCategories, saveCategories } from './storage';
 
-const SAMPLE_CSV = [
-  'Order Date,Order ID,Product Name,Quantity,Total Owed,Currency,Order Status,Payment Instrument Type',
-  '2026-01-12T08:42:15Z,402-1048291-5521001,"Écran 27"" IPS 4K — Bureau",1,"349,90 €",EUR,Closed,Visa - 4242',
-  '2026-01-24T19:15:00Z,402-1048291-5521002,"Câble HDMI 2.1 2m",2,"19,80 €",EUR,Closed,Visa - 4242',
-  '2026-02-05T11:05:33Z,402-2093841-1182003,"Souris sans fil ergonomique (annulée)",1,"79,99 €",EUR,Cancelled,Mastercard - 8812',
-  '2026-02-18T16:30:00Z,402-2093841-1182004,"Hub USB-C Aluminium (remboursé)",1,"45,00 €",EUR,Refunded,Visa - 4242',
-  '2026-03-04T09:12:44Z,402-3319482-7741005,"SSD NVMe 2 To",1,"169,50 €",EUR,Closed,Gift Certificate/Card and Visa - 4242',
-  '2026-03-19T21:04:10Z,402-3319482-7741006,"Café en grains bio 1kg",1,"22,90 €",EUR,Closed,Mastercard - 8812',
-  '2026-04-02T14:55:01Z,402-4410293-9901007,"Chaise de bureau ergonomique",1,"1 199,00 €",EUR,Closed,Carte cadeau + CB',
-  '2026-04-11T07:20:00Z,402-4410293-9901008,"=TEST_INJECTION_SECURITE(A1)",1,"12,50 €",EUR,Closed,Visa - 4242',
-].join('\n');
+function isoDaysAgo(days: number): string {
+  const d = new Date();
+  d.setUTCDate(d.getUTCDate() - days);
+  return `${d.toISOString().slice(0, 10)}T10:15:00Z`;
+}
+
+function buildDynamicSampleCsv(): string {
+  return [
+    'Order Date,Order ID,Product Name,Quantity,Total Owed,Currency,Order Status,Payment Instrument Type',
+    `${isoDaysAgo(240)},402-1048291-5521001,"Écran 27"" IPS 4K — Bureau",1,"349,90 €",EUR,Closed,Visa - 4242`,
+    `${isoDaysAgo(180)},402-4410293-9901007,"Chaise de bureau ergonomique",1,"1 199,00 €",EUR,Closed,Carte cadeau + CB`,
+    `${isoDaysAgo(95)},402-2093841-1182004,"Hub USB-C Aluminium (remboursé)",1,"45,00 €",EUR,Refunded,Visa - 4242`,
+    `${isoDaysAgo(50)},402-2093841-1182003,"Souris sans fil ergonomique (annulée)",1,"79,99 €",EUR,Cancelled,Mastercard - 8812`,
+    `${isoDaysAgo(20)},402-3319482-7741005,"SSD NVMe 2 To",1,"169,50 €",EUR,Closed,Gift Certificate/Card and Visa - 4242`,
+    `${isoDaysAgo(14)},402-1048291-5521002,"Câble HDMI 2.1 2m",2,"19,80 €",EUR,Closed,Visa - 4242`,
+    `${isoDaysAgo(6)},402-3319482-7741006,"Café en grains bio 1kg",1,"22,90 €",EUR,Closed,Mastercard - 8812`,
+    `${isoDaysAgo(3)},402-4410293-9901008,"=TEST_INJECTION_SECURITE(A1)",1,"12,50 €",EUR,Closed,Visa - 4242`,
+  ].join('\n');
+}
 
 const PAGE_SIZE = 100;
-const MAX_FILE_BYTES = 25 * 1024 * 1024; // 25 Mo
+const MAX_FILE_BYTES = 25 * 1024 * 1024;
 
 let allOrders: NormalizedOrder[] = [];
 let savedCategories: Record<string, OrderCategory> = {};
+let licenseState: LicenseState = createFreeLicenseState();
 let currentPage = 1;
 let currentFileName = '';
 
@@ -47,6 +69,23 @@ function mustGet<T extends HTMLElement>(id: string): T {
 }
 
 const dom = {
+  licenseBadge: mustGet<HTMLElement>('license-badge'),
+  btnToggleGuide: mustGet<HTMLButtonElement>('btn-toggle-guide'),
+  btnCloseGuide: mustGet<HTMLButtonElement>('btn-close-guide'),
+  guidePanel: mustGet<HTMLElement>('guide-panel'),
+  btnToggleLicense: mustGet<HTMLButtonElement>('btn-toggle-license'),
+  btnCloseLicense: mustGet<HTMLButtonElement>('btn-close-license'),
+  licensePanel: mustGet<HTMLElement>('license-panel'),
+  licenseStatusText: mustGet<HTMLElement>('license-status-text'),
+  licenseKeyInput: mustGet<HTMLInputElement>('license-key-input'),
+  btnActivateLicense: mustGet<HTMLButtonElement>('btn-activate-license'),
+  btnClearLicense: mustGet<HTMLButtonElement>('btn-clear-license'),
+  licenseFeedback: mustGet<HTMLElement>('license-feedback'),
+  licenseLinksRow: mustGet<HTMLElement>('license-links-row'),
+  exportFeedback: mustGet<HTMLElement>('export-feedback'),
+  csvQuotaNotice: mustGet<HTMLElement>('csv-quota-notice'),
+  csvQuotaText: mustGet<HTMLElement>('csv-quota-text'),
+  btnOpenLicenseFromQuota: mustGet<HTMLButtonElement>('btn-open-license-from-quota'),
   dropSection: mustGet<HTMLElement>('drop-section'),
   dropzone: mustGet<HTMLLabelElement>('dropzone'),
   fileInput: mustGet<HTMLInputElement>('csv-file-input'),
@@ -94,7 +133,8 @@ function formatCurrencyDisplay(amount: number, currency: string | null): string 
   if (currency === null) {
     return `${formatted} (multi)`;
   }
-  const symbol = currency === 'EUR' ? '€' : currency === 'USD' ? '$' : currency === 'GBP' ? '£' : currency;
+  const symbol =
+    currency === 'EUR' ? '€' : currency === 'USD' ? '$' : currency === 'GBP' ? '£' : currency;
   return `${formatted} ${symbol}`;
 }
 
@@ -107,6 +147,122 @@ function createEl<K extends keyof HTMLElementTagNameMap>(
   if (className) node.className = className;
   if (text !== undefined) node.textContent = text;
   return node;
+}
+
+function renderLicenseLinks(): void {
+  dom.licenseLinksRow.replaceChildren();
+
+  if (isSafeExternalHttpsUrl(PRODUCT_CONFIG.WAITLIST_OR_CHECKOUT_URL)) {
+    const cta = createEl(
+      'a',
+      'inline-flex items-center px-3.5 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800',
+      'Obtenir une clé / Liste d’attente Pro ↗'
+    );
+    cta.href = PRODUCT_CONFIG.WAITLIST_OR_CHECKOUT_URL;
+    cta.target = '_blank';
+    cta.rel = 'noopener noreferrer';
+    dom.licenseLinksRow.appendChild(cta);
+  } else {
+    dom.licenseLinksRow.appendChild(
+      createEl(
+        'span',
+        'inline-flex items-center rounded-lg bg-slate-100 px-3 py-1.5 text-xs text-slate-600',
+        'Offre Pro en préparation : la version gratuite reste utilisable immédiatement. Si vous possédez déjà une clé FLOC-..., collez-la ci-dessous.'
+      )
+    );
+  }
+
+  if (isSafeExternalHttpsUrl(PRODUCT_CONFIG.WEBSITE_URL)) {
+    const site = createEl(
+      'a',
+      'px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50',
+      'Site web ↗'
+    );
+    site.href = PRODUCT_CONFIG.WEBSITE_URL;
+    site.target = '_blank';
+    site.rel = 'noopener noreferrer';
+    dom.licenseLinksRow.appendChild(site);
+  }
+
+  if (isSafeExternalHttpsUrl(PRODUCT_CONFIG.PRIVACY_URL)) {
+    const priv = createEl(
+      'a',
+      'px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50',
+      'Confidentialité ↗'
+    );
+    priv.href = PRODUCT_CONFIG.PRIVACY_URL;
+    priv.target = '_blank';
+    priv.rel = 'noopener noreferrer';
+    dom.licenseLinksRow.appendChild(priv);
+  }
+
+  if (PRODUCT_CONFIG.SUPPORT_EMAIL && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(PRODUCT_CONFIG.SUPPORT_EMAIL)) {
+    const mail = createEl(
+      'a',
+      'px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50',
+      `Support : ${PRODUCT_CONFIG.SUPPORT_EMAIL}`
+    );
+    mail.href = `mailto:${PRODUCT_CONFIG.SUPPORT_EMAIL}`;
+    dom.licenseLinksRow.appendChild(mail);
+  }
+}
+
+function renderLicenseUi(): void {
+  dom.licenseStatusText.textContent = licenseState.statusMessage;
+  dom.btnClearLicense.classList.toggle('hidden', !licenseState.isPaid);
+
+  if (licenseState.tier === 'lifetime') {
+    dom.licenseBadge.textContent = 'Licence à vie';
+    dom.licenseBadge.className =
+      'inline-flex items-center rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-800';
+  } else if (licenseState.tier === 'annual') {
+    dom.licenseBadge.textContent = 'Pass annuel';
+    dom.licenseBadge.className =
+      'inline-flex items-center rounded-full bg-blue-100 px-2.5 py-0.5 text-xs font-semibold text-blue-800';
+  } else {
+    dom.licenseBadge.textContent = 'Version gratuite';
+    dom.licenseBadge.className =
+      'inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700';
+  }
+}
+
+function setupDevLicenseControls(): void {
+  // Bloc totalement éliminé du bundle de production par Vite (import.meta.env.DEV === false)
+  if (!import.meta.env.DEV) return;
+
+  const container = createEl(
+    'div',
+    'pt-2 border-t border-dashed border-amber-300'
+  );
+  const row = createEl('div', 'flex flex-wrap items-center gap-2 text-xs');
+  row.appendChild(
+    createEl('span', 'font-semibold text-amber-800', 'Mode test local (DEV uniquement) :')
+  );
+
+  const presets: Array<{ label: string; tier: 'free' | 'annual' | 'lifetime' }> = [
+    { label: 'Simuler Gratuit', tier: 'free' },
+    { label: 'Simuler Pass 12 €', tier: 'annual' },
+    { label: 'Simuler À Vie 19 €', tier: 'lifetime' },
+  ];
+
+  for (const preset of presets) {
+    const btn = createEl(
+      'button',
+      'px-2 py-1 rounded border border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100 cursor-pointer',
+      preset.label
+    );
+    btn.type = 'button';
+    btn.addEventListener('click', () => {
+      void setDevTestLicenseTier(preset.tier).then((next) => {
+        licenseState = next;
+        renderLicenseUi();
+        renderAll();
+      });
+    });
+    row.appendChild(btn);
+  }
+  container.appendChild(row);
+  dom.licensePanel.appendChild(container);
 }
 
 function resetFilters(): void {
@@ -181,6 +337,7 @@ function renderStatusBadge(order: NormalizedOrder): HTMLElement {
 
 function renderAll(): void {
   const filtered = filterOrders(allOrders, filters);
+  const quota = evaluateCsvExportQuota(filtered, licenseState);
   const summary = computeSummary(filtered);
   const kpiCurrency =
     summary.currencies.length === 0
@@ -203,6 +360,16 @@ function renderAll(): void {
     dom.multiCurrencyWarning.classList.remove('hidden');
   } else {
     dom.multiCurrencyWarning.classList.add('hidden');
+  }
+
+  if (!licenseState.isPaid && filtered.length > 0 && quota.isLimited) {
+    dom.csvQuotaText.textContent =
+      quota.eligibleOrders.length === 0
+        ? `Mode gratuit : aucune commande sur les 30 derniers jours (${filtered.length} plus anciennes). Activez un Pass Annuel ou Licence à Vie pour exporter votre archive complète.`
+        : `Mode gratuit : ${quota.eligibleOrders.length} / ${filtered.length} ligne(s) éligible(s) à l’export (30 derniers jours, max 50 lignes).`;
+    dom.csvQuotaNotice.classList.remove('hidden');
+  } else {
+    dom.csvQuotaNotice.classList.add('hidden');
   }
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
@@ -232,8 +399,12 @@ function renderAll(): void {
         order.status === 'annulee' ? 'bg-rose-50/30 text-slate-400' : 'hover:bg-slate-50/80'
       );
 
-      tr.appendChild(createEl('td', 'px-4 py-3 whitespace-nowrap font-mono text-xs', order.dateFr || '—'));
-      tr.appendChild(createEl('td', 'px-4 py-3 whitespace-nowrap font-mono text-xs text-slate-600', order.orderId));
+      tr.appendChild(
+        createEl('td', 'px-4 py-3 whitespace-nowrap font-mono text-xs', order.dateFr || '—')
+      );
+      tr.appendChild(
+        createEl('td', 'px-4 py-3 whitespace-nowrap font-mono text-xs text-slate-600', order.orderId)
+      );
 
       const tdProduct = createEl('td', 'px-4 py-3 max-w-md truncate', order.productName);
       tdProduct.title = order.productName;
@@ -245,7 +416,9 @@ function renderAll(): void {
           : order.status === 'annulee'
             ? 'px-4 py-3 whitespace-nowrap text-right line-through text-slate-400'
             : 'px-4 py-3 whitespace-nowrap text-right font-semibold text-slate-900';
-      tr.appendChild(createEl('td', amountClass, formatCurrencyDisplay(order.amount, order.currency)));
+      tr.appendChild(
+        createEl('td', amountClass, formatCurrencyDisplay(order.amount, order.currency))
+      );
 
       const tdStatus = createEl('td', 'px-4 py-3 whitespace-nowrap');
       tdStatus.appendChild(renderStatusBadge(order));
@@ -303,6 +476,12 @@ function renderAll(): void {
   dom.btnPrevPage.disabled = currentPage <= 1;
   dom.btnNextPage.disabled = currentPage >= totalPages;
   dom.btnExport.disabled = filtered.length === 0;
+  dom.btnExport.textContent =
+    !licenseState.isPaid && quota.eligibleOrders.length === 0 && filtered.length > 0
+      ? 'Export annuel (Offre Pro requise)'
+      : !licenseState.isPaid && quota.isLimited
+        ? `Exporter (${quota.eligibleOrders.length} ligne(s) gratuites)`
+        : 'Exporter le CSV propre';
 }
 
 async function processCsvText(
@@ -315,6 +494,7 @@ async function processCsvText(
 
   allOrders = result.orders;
   currentFileName = fileName;
+  dom.exportFeedback.classList.add('hidden');
 
   renderWarnings([...extraWarnings, ...result.warnings]);
 
@@ -390,11 +570,22 @@ function triggerExport(): void {
   const filtered = filterOrders(allOrders, filters);
   if (filtered.length === 0) return;
 
+  const quota = evaluateCsvExportQuota(filtered, licenseState);
+  if (quota.eligibleOrders.length === 0) {
+    dom.licensePanel.classList.remove('hidden');
+    dom.licensePanel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    dom.exportFeedback.textContent =
+      'Aucune commande dans les 30 derniers jours : activez une clé FLOC-... ou rejoignez la liste d’attente Pro ci-dessus pour exporter votre historique annuel.';
+    dom.exportFeedback.className =
+      'rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-medium text-blue-900';
+    return;
+  }
+
   const preset = dom.exportPreset.value as CsvFormatPreset;
   const viewMode = dom.exportView.value as ExportViewMode;
-  const csvContent = exportOrdersToCsv(filtered, { preset, viewMode });
+  const csvContent = exportOrdersToCsv(quota.eligibleOrders, { preset, viewMode });
 
-  const baseName = currentFileName.replace(/\.csv$/i, '') || 'amacompta';
+  const baseName = currentFileName.replace(/\.(?:csv|tsv|txt)$/i, '') || 'factulocale';
   const safeBase = baseName.replace(/[^A-Za-z0-9._-]/g, '_');
   const exportName = `${safeBase}_propre_${viewMode}.csv`;
 
@@ -406,10 +597,64 @@ function triggerExport(): void {
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  setTimeout(() => URL.revokeObjectURL(url), 15_000);
+
+  dom.exportFeedback.textContent = `Export réussi : ${exportName} (${quota.eligibleOrders.length} ligne(s), prêt pour ${preset === 'fr-excel' ? 'Excel FR' : 'Google Sheets / US'}).`;
+  dom.exportFeedback.className =
+    'rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800';
 }
 
-// Événements d'import
+// Guide & Licence UI
+dom.btnToggleGuide.addEventListener('click', () => {
+  dom.guidePanel.classList.toggle('hidden');
+});
+dom.btnCloseGuide.addEventListener('click', () => {
+  dom.guidePanel.classList.add('hidden');
+});
+dom.btnToggleLicense.addEventListener('click', () => {
+  dom.licensePanel.classList.toggle('hidden');
+});
+dom.btnCloseLicense.addEventListener('click', () => {
+  dom.licensePanel.classList.add('hidden');
+});
+dom.btnOpenLicenseFromQuota.addEventListener('click', () => {
+  dom.licensePanel.classList.remove('hidden');
+  dom.licenseKeyInput.focus();
+});
+
+function submitLicenseKey(): void {
+  const raw = dom.licenseKeyInput.value;
+  void activateLicenseKey(raw).then((outcome) => {
+    licenseState = outcome.state;
+    renderLicenseUi();
+    renderAll();
+    dom.licenseFeedback.textContent = outcome.feedback;
+    dom.licenseFeedback.className = outcome.ok
+      ? 'text-xs font-medium text-emerald-700'
+      : 'text-xs font-medium text-rose-700';
+    if (outcome.ok) dom.licenseKeyInput.value = '';
+  });
+}
+
+dom.btnActivateLicense.addEventListener('click', submitLicenseKey);
+dom.licenseKeyInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    submitLicenseKey();
+  }
+});
+
+dom.btnClearLicense.addEventListener('click', () => {
+  void clearStoredLicenseKey().then((next) => {
+    licenseState = next;
+    renderLicenseUi();
+    renderAll();
+    dom.licenseFeedback.textContent = next.statusMessage;
+    dom.licenseFeedback.className = 'text-xs font-medium text-slate-600';
+  });
+});
+
+// Import CSV
 dom.fileInput.addEventListener('change', () => {
   const file = dom.fileInput.files?.[0];
   if (file) void handleFile(file);
@@ -433,7 +678,7 @@ dom.dropzone.addEventListener('drop', (e) => {
 });
 
 dom.btnLoadSample.addEventListener('click', () => {
-  void processCsvText(SAMPLE_CSV, 'commandes_exemple.csv').catch(() => {
+  void processCsvText(buildDynamicSampleCsv(), 'commandes_exemple.csv').catch(() => {
     renderWarnings(['Erreur inattendue lors du chargement de l’exemple.']);
   });
 });
@@ -445,12 +690,14 @@ dom.btnReset.addEventListener('click', () => {
   dom.workspace.classList.add('hidden');
   dom.dropSection.classList.remove('hidden');
   dom.btnReset.classList.add('hidden');
+  dom.exportFeedback.classList.add('hidden');
   renderWarnings([]);
 });
 
-// Événements filtres
+// Filtres
 function resetPageAndRender(): void {
   currentPage = 1;
+  dom.exportFeedback.classList.add('hidden');
   renderAll();
 }
 
@@ -487,7 +734,6 @@ dom.btnClearFilters.addEventListener('click', () => {
   renderAll();
 });
 
-// Actions en lot, pagination, export
 dom.btnMarkPro.addEventListener('click', () => bulkSetCategory('pro'));
 dom.btnMarkPerso.addEventListener('click', () => bulkSetCategory('perso'));
 dom.btnExport.addEventListener('click', triggerExport);
@@ -501,4 +747,23 @@ dom.btnPrevPage.addEventListener('click', () => {
 dom.btnNextPage.addEventListener('click', () => {
   currentPage++;
   renderAll();
+});
+
+// Initialisation + ouverture directe via #license + synchro temps réel
+if (window.location.hash === '#license') {
+  dom.licensePanel.classList.remove('hidden');
+}
+
+subscribeLicenseChanges((nextState) => {
+  licenseState = nextState;
+  renderLicenseUi();
+  if (allOrders.length > 0) renderAll();
+});
+
+void loadCurrentLicenseState().then((state) => {
+  licenseState = state;
+  renderLicenseLinks();
+  renderLicenseUi();
+  setupDevLicenseControls();
+  if (allOrders.length > 0) renderAll();
 });

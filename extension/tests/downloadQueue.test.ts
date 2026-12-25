@@ -36,9 +36,9 @@ describe('Sanitisation & unicité des noms de fichiers PDF', () => {
     expect(formatFilenameAmount(1e21)).toBe('0.00');
   });
 
-  it('construit le format AmaCompta_AAAA/AAAA-MM-JJ_NumeroCommande_Montant.pdf', () => {
+  it('construit le format FactuLocale_AAAA/AAAA-MM-JJ_NumeroCommande_Montant.pdf', () => {
     expect(buildSafeInvoicePath(makeScanned())).toBe(
-      'AmaCompta_2026/2026-03-14_402-1234567-1234567_49.90.pdf'
+      'FactuLocale_2026/2026-03-14_402-1234567-1234567_49.90.pdf'
     );
   });
 
@@ -50,8 +50,8 @@ describe('Sanitisation & unicité des noms de fichiers PDF', () => {
     ]);
 
     expect(items[0].status).toBe('no_pdf');
-    expect(items[1].targetFilename).toBe('AmaCompta_2026/2026-03-14_CMD-ABC_49.90.pdf');
-    expect(items[2].targetFilename).toBe('AmaCompta_2026/2026-03-14_cmd-abc_49.90_2.pdf');
+    expect(items[1].targetFilename).toBe('FactuLocale_2026/2026-03-14_CMD-ABC_49.90.pdf');
+    expect(items[2].targetFilename).toBe('FactuLocale_2026/2026-03-14_cmd-abc_49.90_2.pdf');
   });
 });
 
@@ -139,12 +139,16 @@ describe('File séquentielle douce, interruption immédiate et sessionStorage', 
     const items = buildInvoiceQueueItems(filtered);
     items[0].status = 'done';
     items[0].note = '+1+1';
+    items[0].extraSavedFilenames = [
+      'FactuLocale_2026/2026-03-14_EVIL-CMD_-45.00_2.pdf',
+    ];
 
     const csv = exportInvoiceIndexCsv(items);
     expect(csv.startsWith('\uFEFF')).toBe(true);
     expect(csv).toContain("'=EVIL-CMD;");
     expect(csv).toContain(';-45,00;EUR;');
     expect(csv).toContain("'+1+1");
+    expect(csv).toContain('FactuLocale_2026/2026-03-14_EVIL-CMD_-45.00_2.pdf');
   });
 
   it('assainit une session corrompue (status inconnu, javascript:, ../, NaN) sans planter l export CSV', () => {
@@ -177,7 +181,7 @@ describe('File séquentielle douce, interruption immédiate et sessionStorage', 
     expect(restored?.items[0].status).toBe('no_pdf');
     expect(restored?.items[0].annee).toBeNull();
     expect(restored?.items[0].mois).toBe('');
-    expect(restored?.items[0].targetFilename).toMatch(/^AmaCompta_SansDate\//);
+    expect(restored?.items[0].targetFilename).toMatch(/^FactuLocale_SansDate\//);
     expect(() => exportInvoiceIndexCsv(restored!.items)).not.toThrow();
   });
 });

@@ -3,17 +3,28 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>AmaCompta — Collecteur PDF</title>
+    <link rel="icon" type="image/png" href="./icons/icon48.png" />
+    <title>FactuLocale — Collecteur PDF</title>
   </head>
   <body class="bg-slate-50 text-slate-900 antialiased min-h-screen">
     <div class="max-w-md mx-auto px-3.5 py-4 space-y-4">
       <!-- En-tête compact Side Panel -->
       <header class="flex items-center justify-between gap-2 pb-3 border-b border-slate-200">
         <div class="flex items-center gap-2.5 min-w-0">
-          <img src="./icons/icon48.png" alt="Logo AmaCompta" class="w-8 h-8 rounded-lg shrink-0" />
+          <img src="./icons/icon48.png" alt="Logo FactuLocale" class="w-8 h-8 rounded-lg shrink-0" />
           <div class="min-w-0">
-            <h1 class="text-base font-bold leading-tight text-slate-900 truncate">AmaCompta</h1>
-            <p class="text-[11px] text-emerald-700 font-medium">100 % local · Zéro mot de passe</p>
+            <h1 class="text-base font-bold leading-tight text-slate-900">FactuLocale</h1>
+            <div class="flex items-center gap-1.5 mt-0.5">
+              <span class="text-[11px] text-emerald-700 font-medium whitespace-nowrap">100 % local</span>
+              <button
+                id="sp-license-pill"
+                type="button"
+                title="Gérer ou activer votre licence"
+                class="rounded-full bg-slate-100 hover:bg-slate-200 px-2 py-0.5 text-[10px] font-semibold text-slate-700 whitespace-nowrap cursor-pointer"
+              >
+                Gratuit
+              </button>
+            </div>
           </div>
         </div>
         <button
@@ -141,10 +152,15 @@
         >
           Exporter index_factures.csv
         </button>
+        <p id="index-export-hint" class="hidden text-[11px] text-blue-800 bg-blue-50 border border-blue-200 rounded-lg px-2.5 py-2 leading-snug"></p>
 
         <!-- Liste des factures détectées -->
         <ul id="invoice-list" class="divide-y divide-slate-100 max-h-80 overflow-y-auto border-t border-slate-100 pt-1"></ul>
       </section>
+
+      <footer class="pt-2 border-t border-slate-200 text-[10px] text-slate-400 leading-snug">
+        Outil indépendant 100 % local, non affilié ni approuvé par Amazon. Aide à la préparation comptable uniquement.
+      </footer>
     </div>
     <script type="module" src="/src/ui/sidepanel/main.ts"></script>
   </body>

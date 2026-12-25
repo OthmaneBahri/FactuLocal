@@ -1,10 +1,10 @@
 import type { CsvFormatPreset, ExportOptions, NormalizedOrder, OrderStatus } from './types';
 
 const UTF8_BOM = '\uFEFF';
-const FORMULA_TRIGGER = /^[=+\-@]/;
+const FORMULA_TRIGGER = /^[=+\-@|\u2212]/;
 // Contrôles C0 (\x00-\x1F), DEL (\x7F) et caractères zero-width / BOM invisibles
 const LEADING_CONTROL = /^[\u0000-\u001F\u007F]/;
-const LEADING_INVISIBLE = /^[\s\u0000-\u001F\u007F\u200B\uFEFF]+/;
+const LEADING_INVISIBLE = /^[\s\u0000-\u001F\u007F\u200B-\u200D\u2060\uFEFF]+/;
 const PURE_SIGNED_NUMBER = /^-?\d+([.,]\d+)?$/;
 
 /**

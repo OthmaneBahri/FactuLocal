@@ -2,7 +2,9 @@ import '../cleaner/styles.css';
 import { SUPPORTED_HOSTS } from '../../content/selectors.config';
 import type { ScanPageResult } from '../../content/orderScanner';
 import {
+  abortableSleep,
   buildInvoiceQueueItems,
+  computeHumanDelayMs,
   exportInvoiceIndexCsv,
   filterScannedOrdersByPeriod,
   runSequentialDownloadQueue,
@@ -12,6 +14,12 @@ import {
   type SingleDownloadOutcome,
 } from '../../core/downloadQueue';
 import {
+  createFreeLicenseState,
+  evaluatePdfQueueQuota,
+  LICENSE_QUOTAS,
+  type LicenseState,
+} from '../../core/licenseManager';
+import {
   extractPdfUrlsFromInvoiceHtml,
   hasPdfMagicBytes,
   isAllowedInvoiceUrl,
@@ -19,6 +27,12 @@ import {
   validatePdfHeadersPrecheck,
   validatePdfHttpResponse,
 } from '../../core/pdfValidator';
+import {
+  incrementFreePdfUsedCount,
+  loadCurrentLicenseState,
+  loadFreePdfUsedCount,
+  subscribeLicenseChanges,
+} from '../shared/licenseStorage';
 import { loadQueueSession, saveQueueSession } from './sessionStorage';
 
 const FETCH_TIMEOUT_MS = 20_000;
@@ -69,8 +83,13 @@ const DEMO_ORDERS: ScannedOrder[] = [
   },
 ];
 
+const MAX_EXTRA_INVOICES_PER_ORDER = 5;
+
 let rawScannedOrders: ScannedOrder[] = [];
 let queueItems: InvoiceQueueItem[] = [];
+let doneHistoryByFilename = new Map<string, { note: string; extraSavedFilenames?: string[] }>();
+let licenseState: LicenseState = createFreeLicenseState();
+let freePdfUsedCount = 0;
 let queueStatus: QueueRunStatus = 'idle';
 let sourceLabel = '';
 let isDemoMode = false;
@@ -87,6 +106,7 @@ function mustGet<T extends HTMLElement>(id: string): T {
 
 const dom = {
   btnOpenCleaner: mustGet<HTMLButtonElement>('btn-open-cleaner'),
+  spLicensePill: mustGet<HTMLElement>('sp-license-pill'),
   alertBanner: mustGet<HTMLElement>('alert-banner'),
   btnLoadDemo: mustGet<HTMLButtonElement>('btn-load-demo'),
   yearSelect: mustGet<HTMLSelectElement>('sp-year'),
@@ -102,6 +122,7 @@ const dom = {
   btnPause: mustGet<HTMLButtonElement>('btn-pause-queue'),
   btnCancel: mustGet<HTMLButtonElement>('btn-cancel-queue'),
   btnExportIndex: mustGet<HTMLButtonElement>('btn-export-index'),
+  indexExportHint: mustGet<HTMLElement>('index-export-hint'),
   invoiceList: mustGet<HTMLUListElement>('invoice-list'),
 };
 
@@ -140,6 +161,30 @@ function showAlert(
   dom.alertBanner.textContent = message;
 }
 
+function renderLicensePill(): void {
+  if (licenseState.tier === 'lifetime') {
+    dom.spLicensePill.textContent = 'Licence à vie';
+    dom.spLicensePill.className =
+      'rounded-full bg-emerald-100 hover:bg-emerald-200 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 whitespace-nowrap cursor-pointer';
+  } else if (licenseState.tier === 'annual') {
+    dom.spLicensePill.textContent = 'Pass annuel';
+    dom.spLicensePill.className =
+      'rounded-full bg-blue-100 hover:bg-blue-200 px-2 py-0.5 text-[10px] font-semibold text-blue-800 whitespace-nowrap cursor-pointer';
+  } else {
+    const left = Math.max(0, LICENSE_QUOTAS.FREE_PDF_MAX_COUNT - freePdfUsedCount);
+    dom.spLicensePill.textContent = `Gratuit (${left}/${LICENSE_QUOTAS.FREE_PDF_MAX_COUNT} PDF)`;
+    dom.spLicensePill.className =
+      'rounded-full bg-slate-100 hover:bg-slate-200 px-2 py-0.5 text-[10px] font-semibold text-slate-700 whitespace-nowrap cursor-pointer';
+  }
+}
+
+function openCleanerTab(hash = ''): void {
+  if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+    chrome.runtime.sendMessage({ type: 'OPEN_CLEANER_TAB', hash });
+  } else {
+    window.open(`./cleaner.html${hash}`, '_blank', 'noopener');
+  }
+}
 function persistState(): Promise<void> {
   return saveQueueSession({
     status: queueStatus,
@@ -204,20 +249,32 @@ function renderQueue(): void {
   dom.sourceLabel.textContent = sourceLabel || 'Commandes détectées';
 
   const downloadable = queueItems.filter((i) => i.status !== 'no_pdf');
+  const effectiveUsed = isDemoMode ? 0 : freePdfUsedCount;
+  const pdfQuota = evaluatePdfQueueQuota(queueItems, licenseState, effectiveUsed);
   const doneCount = downloadable.filter((i) => i.status === 'done').length;
   const errorCount = downloadable.filter((i) => i.status === 'error').length;
   const noPdfCount = queueItems.length - downloadable.length;
-  const remaining = downloadable.filter(
-    (i) => i.status === 'pending' || i.status === 'error' || i.status === 'stopped_security'
-  ).length;
+  const remaining = licenseState.isPaid
+    ? downloadable.filter(
+        (i) => i.status === 'pending' || i.status === 'error' || i.status === 'stopped_security'
+      ).length
+    : pdfQuota.remainingAllowance;
   const pendingOnly = downloadable.filter(
     (i) => i.status === 'pending' || i.status === 'stopped_security'
   ).length;
 
-  const pct =
-    downloadable.length > 0 ? Math.round((doneCount / downloadable.length) * 100) : 0;
+  renderLicensePill();
 
-  dom.progressLabel.textContent = `${doneCount} / ${downloadable.length} PDF téléchargé(s)`;
+  const targetTotal =
+    licenseState.isPaid || isDemoMode
+      ? downloadable.length
+      : Math.min(downloadable.length, doneCount + pdfQuota.remainingAllowance);
+  const pct = targetTotal > 0 ? Math.min(100, Math.round((doneCount / targetTotal) * 100)) : 0;
+
+  dom.progressLabel.textContent =
+    licenseState.isPaid || isDemoMode
+      ? `${doneCount} / ${downloadable.length} PDF téléchargé(s)`
+      : `${doneCount} / ${targetTotal} PDF gratuits (${downloadable.length} détectés)`;
   dom.missingPdfLabel.textContent =
     noPdfCount > 0 ? `${noPdfCount} sans PDF` : '';
   dom.progressBar.style.width = `${pct}%`;
@@ -258,6 +315,13 @@ function renderQueue(): void {
   dom.yearSelect.disabled = isRunning;
   dom.monthSelect.disabled = isRunning;
   dom.btnExportIndex.disabled = queueItems.length === 0;
+  dom.btnExportIndex.textContent =
+    pdfQuota.canExportIndexCsv || isDemoMode
+      ? 'Exporter index_factures.csv'
+      : '🔒 Exporter index_factures.csv (Version Pro)';
+  if (pdfQuota.canExportIndexCsv || isDemoMode) {
+    dom.indexExportHint.classList.add('hidden');
+  }
 
   dom.invoiceList.replaceChildren();
   const frag = document.createDocumentFragment();
@@ -315,10 +379,12 @@ function renderQueue(): void {
 }
 
 function rebuildQueueFromRawOrders(): void {
-  const doneByFilename = new Map<string, InvoiceQueueItem>();
   for (const prev of queueItems) {
     if (prev.status === 'done') {
-      doneByFilename.set(prev.targetFilename, prev);
+      doneHistoryByFilename.set(prev.targetFilename, {
+        note: prev.note,
+        extraSavedFilenames: prev.extraSavedFilenames,
+      });
     }
   }
 
@@ -328,8 +394,15 @@ function rebuildQueueFromRawOrders(): void {
     dom.monthSelect.value
   );
   queueItems = buildInvoiceQueueItems(filtered).map((item) => {
-    const prevDone = doneByFilename.get(item.targetFilename);
-    return prevDone ? { ...item, status: 'done', note: prevDone.note } : item;
+    const prevDone = doneHistoryByFilename.get(item.targetFilename);
+    return prevDone
+      ? {
+          ...item,
+          status: 'done',
+          note: prevDone.note,
+          extraSavedFilenames: prevDone.extraSavedFilenames,
+        }
+      : item;
   });
   queueStatus = 'idle';
   securityAlertText = '';
@@ -526,6 +599,7 @@ async function fetchAndValidatePdf(
     response = await fetch(url, {
       credentials: 'include',
       redirect: 'follow',
+      referrerPolicy: 'no-referrer',
       signal: fetchController.signal,
     });
   } catch (err) {
@@ -569,6 +643,17 @@ async function fetchAndValidatePdf(
     | { ok: false; reason: 'too_large' | 'not_pdf' };
   try {
     bodyResult = await readBoundedResponseBytes(response, !isHtmlContentType);
+  } catch (err) {
+    clearTimeout(timeoutId);
+    runSignal?.removeEventListener('abort', onRunAbort);
+    if (runSignal?.aborted) {
+      throw err;
+    }
+    return {
+      ok: false,
+      fatalSecurity: false,
+      message: 'Délai réseau dépassé (20 s) pendant la lecture du PDF.',
+    };
   } finally {
     clearTimeout(timeoutId);
     runSignal?.removeEventListener('abort', onRunAbort);
@@ -644,25 +729,69 @@ async function downloadRealInvoice(
     };
   }
 
-  // Si la commande contenait plusieurs PDF dans son menu Facture, les enregistrer aussi (_2.pdf, _3.pdf...)
-  let extraSaved = 0;
+  if (!licenseState.isPaid) {
+    freePdfUsedCount = await incrementFreePdfUsedCount(1);
+    renderLicensePill();
+  }
+
+  // Factures supplémentaires dans un popover multi-factures : délai humain, propagation CAPTCHA, quota et index_factures.csv
+  const extraSavedFiles: string[] = [];
   if (fetched.extraUrls && fetched.extraUrls.length > 0) {
-    for (let i = 0; i < fetched.extraUrls.length; i++) {
+    const usedPathsLower = new Set(queueItems.map((q) => q.targetFilename.toLowerCase()));
+    const cappedExtra = fetched.extraUrls.slice(0, MAX_EXTRA_INVOICES_PER_ORDER);
+
+    for (let i = 0; i < cappedExtra.length; i++) {
       if (runSignal?.aborted) break;
-      const extraFetched = await fetchAndValidatePdf(fetched.extraUrls[i], runSignal, false);
-      if (!extraFetched.ok) continue;
-      const extraFilename = item.targetFilename.replace(/\.pdf$/i, `_${i + 2}.pdf`);
+      if (!licenseState.isPaid && freePdfUsedCount >= LICENSE_QUOTAS.FREE_PDF_MAX_COUNT) {
+        break;
+      }
+
+      await abortableSleep(computeHumanDelayMs(1500, 3000), runSignal);
+      if (runSignal?.aborted) break;
+
+      const extraFetched = await fetchAndValidatePdf(cappedExtra[i], runSignal, false);
+      if (!extraFetched.ok) {
+        if (extraFetched.fatalSecurity) {
+          item.extraSavedFilenames = extraSavedFiles.length > 0 ? extraSavedFiles : undefined;
+          return extraFetched;
+        }
+        continue;
+      }
+
+      let suffixIdx = i + 2;
+      let extraFilename = item.targetFilename.replace(/\.pdf$/i, `_${suffixIdx}.pdf`);
+      while (usedPathsLower.has(extraFilename.toLowerCase())) {
+        suffixIdx++;
+        extraFilename = item.targetFilename.replace(/\.pdf$/i, `_${suffixIdx}.pdf`);
+      }
+      usedPathsLower.add(extraFilename.toLowerCase());
+
       const extraBlob = new Blob([extraFetched.pdfBytes], { type: 'application/pdf' });
       const extraRes = await sendBlobDownloadToWorker(extraBlob, extraFilename);
-      if (extraRes.ok) extraSaved++;
+      if (extraRes.ok) {
+        extraSavedFiles.push(extraFilename);
+        if (!licenseState.isPaid) {
+          freePdfUsedCount = await incrementFreePdfUsedCount(1);
+          renderLicensePill();
+        }
+      }
     }
   }
+
+  item.extraSavedFilenames = extraSavedFiles.length > 0 ? extraSavedFiles : undefined;
+  doneHistoryByFilename.set(item.targetFilename, {
+    note:
+      extraSavedFiles.length > 0
+        ? `Enregistré (+${extraSavedFiles.length} facture(s) supplémentaire(s))`
+        : 'Enregistré dans Téléchargements',
+    extraSavedFilenames: item.extraSavedFilenames,
+  });
 
   return {
     ok: true,
     note:
-      extraSaved > 0
-        ? `Enregistré (+${extraSaved} facture(s) supplémentaire(s))`
+      extraSavedFiles.length > 0
+        ? `Enregistré (+${extraSavedFiles.length} facture(s) supplémentaire(s))`
         : 'Enregistré dans Téléchargements',
   };
 }
@@ -749,6 +878,30 @@ async function startOrResumeQueue(): Promise<void> {
     }
   }
 
+  // Évaluer le quota AVANT de passer en état 'running' (évite tout gel UI)
+  const effectiveUsed = isDemoMode ? 0 : freePdfUsedCount;
+  const pdfQuota = evaluatePdfQueueQuota(queueItems, licenseState, effectiveUsed);
+  let targetBatch = queueItems;
+  if (!licenseState.isPaid && !isDemoMode) {
+    let allowedRemaining = pdfQuota.remainingAllowance;
+    targetBatch = queueItems.filter((item) => {
+      if (item.status === 'done' || item.status === 'no_pdf') return false;
+      if (allowedRemaining > 0) {
+        allowedRemaining--;
+        return true;
+      }
+      return false;
+    });
+    if (targetBatch.length === 0) {
+      showAlert(
+        'info',
+        `Limite gratuite atteinte (${LICENSE_QUOTAS.FREE_PDF_MAX_COUNT} factures PDF). Cliquez sur le badge « Gratuit » en haut pour activer un Pass annuel (12 € TTC) ou une Licence à vie (19 € TTC).`
+      );
+      renderQueue();
+      return;
+    }
+  }
+
   pauseRequested = false;
   cancelRequested = false;
   activeRunController = new AbortController();
@@ -757,7 +910,7 @@ async function startOrResumeQueue(): Promise<void> {
   showAlert('none');
   renderQueue();
 
-  const result = await runSequentialDownloadQueue(queueItems, {
+  const result = await runSequentialDownloadQueue(targetBatch, {
     minDelayMs: isDemoMode ? 250 : 1500,
     maxDelayMs: isDemoMode ? 450 : 3000,
     signal: activeRunController.signal,
@@ -779,6 +932,11 @@ async function startOrResumeQueue(): Promise<void> {
   await persistState();
 
   const errorCount = queueItems.filter((i) => i.status === 'error').length;
+  const postQuota = evaluatePdfQueueQuota(
+    queueItems,
+    licenseState,
+    isDemoMode ? 0 : freePdfUsedCount
+  );
 
   if (result.status === 'stopped_security') {
     showAlert(
@@ -790,10 +948,17 @@ async function startOrResumeQueue(): Promise<void> {
       'warning',
       `Collecte terminée avec ${errorCount} erreur(s). Consultez le détail ci-dessous ou cliquez sur Réessayer.`
     );
+  } else if (result.status === 'completed' && !licenseState.isPaid && !isDemoMode && postQuota.lockedCount > 0) {
+    showAlert(
+      'info',
+      `Test gratuit terminé (${LICENSE_QUOTAS.FREE_PDF_MAX_COUNT} PDF). ${postQuota.lockedCount} autre(s) facture(s) et index_factures.csv se débloquent via Pass annuel (12 € TTC) ou Licence à vie (19 € TTC).`
+    );
   } else if (result.status === 'completed') {
     showAlert(
       'success',
-      'Collecte terminée ! Vous pouvez maintenant exporter index_factures.csv pour votre comptabilité.'
+      licenseState.isPaid || isDemoMode
+        ? 'Collecte terminée ! Vous pouvez maintenant exporter index_factures.csv pour votre comptabilité.'
+        : 'Test gratuit terminé ! Activez une licence pour débloquer les lots illimités et index_factures.csv.'
     );
   } else if (result.status === 'paused') {
     showAlert('info', 'File mise en pause. Vous pourrez reprendre sans doublon.');
@@ -802,6 +967,36 @@ async function startOrResumeQueue(): Promise<void> {
 
 function exportIndexCsv(): void {
   if (queueItems.length === 0) return;
+  const quota = evaluatePdfQueueQuota(
+    queueItems,
+    licenseState,
+    isDemoMode ? 0 : freePdfUsedCount
+  );
+  if (!quota.canExportIndexCsv && !isDemoMode) {
+    // Message visible directement sous le bouton + lien d'ouverture directe vers la licence
+    dom.indexExportHint.replaceChildren();
+    dom.indexExportHint.appendChild(
+      document.createTextNode(
+        'L’export index_factures.csv (rapprochement commande ↔ PDF) est réservé à l’offre Pro (12 € / 19 € TTC). '
+      )
+    );
+    const linkBtn = createEl(
+      'button',
+      'font-semibold underline text-blue-700 hover:text-blue-900 cursor-pointer',
+      'Voir l’offre Pro / activer une clé ↗'
+    );
+    linkBtn.type = 'button';
+    linkBtn.addEventListener('click', () => openCleanerTab('#license'));
+    dom.indexExportHint.appendChild(linkBtn);
+    dom.indexExportHint.classList.remove('hidden');
+
+    showAlert(
+      'info',
+      'L’export complet index_factures.csv est réservé à la version Pro (Pass annuel 12 € TTC ou Licence à vie V1 19 € TTC).'
+    );
+    return;
+  }
+
   const csv = exportInvoiceIndexCsv(queueItems);
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
@@ -812,20 +1007,21 @@ function exportIndexCsv(): void {
   a.click();
   document.body.removeChild(a);
   setTimeout(() => URL.revokeObjectURL(url), 15_000);
+
+  dom.indexExportHint.classList.add('hidden');
+  showAlert('success', `Fichier index_factures.csv téléchargé (${queueItems.length} entrée(s)).`);
 }
 
 // Événements
-dom.btnOpenCleaner.addEventListener('click', () => {
-  if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
-    chrome.runtime.sendMessage({ type: 'OPEN_CLEANER_TAB' });
-  } else {
-    window.open('./cleaner.html', '_blank', 'noopener');
-  }
-});
+dom.btnOpenCleaner.addEventListener('click', () => openCleanerTab(''));
+dom.spLicensePill.addEventListener('click', () => openCleanerTab('#license'));
 
 dom.btnLoadDemo.addEventListener('click', () => {
   if (queueStatus === 'running') return;
   isDemoMode = true;
+  // Réinitialiser proprement une démo précédente pour pouvoir relancer la simulation
+  queueItems = [];
+  doneHistoryByFilename = new Map();
   rawScannedOrders = DEMO_ORDERS.map((o) => ({ ...o }));
   sourceLabel = 'Mode démo local (4 entrées)';
   syncYearOptions(rawScannedOrders);
@@ -874,11 +1070,37 @@ dom.btnCancel.addEventListener('click', () => {
 
 dom.btnExportIndex.addEventListener('click', exportIndexCsv);
 
+subscribeLicenseChanges((nextState, nextUsed) => {
+  licenseState = nextState;
+  freePdfUsedCount = nextUsed;
+  renderLicensePill();
+  if (nextState.isPaid) {
+    showAlert('success', nextState.statusMessage);
+  }
+  renderQueue();
+});
+
 async function init(): Promise<void> {
+  const [loadedState, loadedUsed] = await Promise.all([
+    loadCurrentLicenseState(),
+    loadFreePdfUsedCount(),
+  ]);
+  licenseState = loadedState;
+  freePdfUsedCount = loadedUsed;
+  renderLicensePill();
+
   const restored = await loadQueueSession();
   if (restored && restored.items.length > 0) {
     queueItems = restored.items;
     rawScannedOrders = restored.rawOrders;
+    for (const it of queueItems) {
+      if (it.status === 'done') {
+        doneHistoryByFilename.set(it.targetFilename, {
+          note: it.note,
+          extraSavedFilenames: it.extraSavedFilenames,
+        });
+      }
+    }
     queueStatus = restored.status;
     sourceLabel = restored.sourceLabel;
     securityAlertText = restored.securityMessage;

@@ -1,15 +1,15 @@
 {
   "manifest_version": 3,
-  "name": "AmaCompta",
-  "version": "0.2.0",
-  "description": "Nettoyeur CSV e-commerce et collecteur local de factures PDF pour votre comptabilité.",
+  "name": "FactuLocale",
+  "version": "1.0.0",
+  "description": "Nettoyeur CSV e-commerce et collecteur local de factures PDF pour votre comptabilité (compatible Amazon .fr/.com, non affilié).",
   "permissions": ["storage", "downloads", "sidePanel"],
   "host_permissions": [
     "https://www.amazon.fr/*",
     "https://www.amazon.com/*"
   ],
   "action": {
-    "default_title": "Ouvrir AmaCompta",
+    "default_title": "Ouvrir FactuLocale",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png",
@@ -31,10 +31,10 @@
   "content_scripts": [
     {
       "matches": [
-        "https://www.amazon.fr/your-orders/*",
+        "https://www.amazon.fr/your-orders*",
         "https://www.amazon.fr/gp/your-account/order-history*",
         "https://www.amazon.fr/gp/css/order-history*",
-        "https://www.amazon.com/your-orders/*",
+        "https://www.amazon.com/your-orders*",
         "https://www.amazon.com/gp/your-account/order-history*",
         "https://www.amazon.com/gp/css/order-history*"
       ],
@@ -43,6 +43,6 @@
     }
   ],
   "content_security_policy": {
-    "extension_pages": "default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none';"
+    "extension_pages": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://www.amazon.fr https://www.amazon.com; object-src 'none'; base-uri 'none'; form-action 'none';"
   }
 }

@@ -36,7 +36,7 @@ const COMMON_CONFIG = {
     '.yohtmlc-order-id',
     '[data-testid="order-id"]',
   ],
-  orderIdRegex: /\b\d{3}-\d{7}-\d{7}\b/,
+  orderIdRegex: /\b(?:[A-Z]\d{2}|\d{3})-\d{7}-\d{7}\b/,
   orderDateSelectors: [
     '.order-header .a-column:first-child .a-color-secondary.value',
     '.order-info .a-column:first-child .value',

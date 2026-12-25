@@ -23,6 +23,8 @@ export type InvoiceItemStatus =
 export interface InvoiceQueueItem extends ScannedOrder {
   id: string;
   targetFilename: string;
+  /** Fichiers PDF additionnels téléchargés depuis un popover multi-factures */
+  extraSavedFilenames?: string[];
   status: InvoiceItemStatus;
   note: string;
 }
@@ -103,7 +105,7 @@ export function formatFilenameAmount(amount: number): string {
 
 /**
  * Construit le chemin relatif sûr :
- * AmaCompta_<Année>/AAAA-MM-JJ_NumeroCommande_Montant.pdf (avec suffixe optionnel _2, _3...).
+ * FactuLocale_<Année>/AAAA-MM-JJ_NumeroCommande_Montant.pdf (avec suffixe optionnel _2, _3...).
  */
 export function buildSafeInvoicePath(
   order: Pick<ScannedOrder, 'dateIso' | 'annee' | 'orderId' | 'amount'>,
@@ -125,7 +127,7 @@ export function buildSafeInvoicePath(
   const safeAmount = formatFilenameAmount(order.amount);
   const suffix = duplicateIndex > 1 ? `_${duplicateIndex}` : '';
 
-  return `AmaCompta_${yearFolder}/${safeDate}_${safeOrderId}_${safeAmount}${suffix}.pdf`;
+  return `FactuLocale_${yearFolder}/${safeDate}_${safeOrderId}_${safeAmount}${suffix}.pdf`;
 }
 
 /**
@@ -365,19 +367,25 @@ export function exportInvoiceIndexCsv(items: InvoiceQueueItem[]): string {
   const lines: string[] = [headers.map(escapeSemicolonCell).join(';')];
 
   for (const item of items) {
-    const pdfColumn = item.status === 'done' ? item.targetFilename : '';
-    const cells = [
-      sanitizeCsvTextCell(item.dateFr),
-      item.annee !== null ? formatNumericCell(item.annee, 'fr-excel', 0) : '',
-      sanitizeCsvTextCell(item.mois),
-      sanitizeCsvTextCell(item.orderId),
-      formatNumericCell(item.amount, 'fr-excel', 2),
-      sanitizeCsvTextCell(item.currency),
-      formatQueueStatusLabel(item.status),
-      sanitizeCsvTextCell(pdfColumn),
-      sanitizeCsvTextCell(item.note),
-    ];
-    lines.push(cells.map(escapeSemicolonCell).join(';'));
+    const savedFiles =
+      item.status === 'done'
+        ? [item.targetFilename, ...(item.extraSavedFilenames ?? [])]
+        : [''];
+
+    for (const pdfColumn of savedFiles) {
+      const cells = [
+        sanitizeCsvTextCell(item.dateFr),
+        item.annee !== null ? formatNumericCell(item.annee, 'fr-excel', 0) : '',
+        sanitizeCsvTextCell(item.mois),
+        sanitizeCsvTextCell(item.orderId),
+        formatNumericCell(item.amount, 'fr-excel', 2),
+        sanitizeCsvTextCell(item.currency),
+        formatQueueStatusLabel(item.status),
+        sanitizeCsvTextCell(pdfColumn),
+        sanitizeCsvTextCell(item.note),
+      ];
+      lines.push(cells.map(escapeSemicolonCell).join(';'));
+    }
   }
 
   return `\uFEFF${lines.join('\r\n')}\r\n`;

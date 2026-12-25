@@ -19,9 +19,11 @@ const POPOVER_HTML_BYTES = new TextEncoder().encode(
 );
 
 describe('pdfValidator', () => {
-  it('valide uniquement les URLs HTTPS des domaines autorisés', () => {
+  it('valide uniquement les URLs HTTPS standard sans port ni identifiants des domaines autorisés', () => {
     expect(isAllowedInvoiceUrl('https://www.amazon.fr/documents/download/123', HOSTS)).toBe(true);
     expect(isAllowedInvoiceUrl('http://www.amazon.fr/documents/download/123', HOSTS)).toBe(false);
+    expect(isAllowedInvoiceUrl('https://www.amazon.fr:8443/documents/download/123', HOSTS)).toBe(false);
+    expect(isAllowedInvoiceUrl('https://user:pass@www.amazon.fr/documents/download/123', HOSTS)).toBe(false);
     expect(isAllowedInvoiceUrl('https://evil.example/invoice.pdf', HOSTS)).toBe(false);
     expect(isAllowedInvoiceUrl('javascript:alert(1)', HOSTS)).toBe(false);
   });
